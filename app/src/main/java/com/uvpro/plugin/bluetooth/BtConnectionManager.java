@@ -15,6 +15,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.preference.PreferenceManager;
 import android.os.Build;
+import android.annotation.SuppressLint;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -66,6 +67,10 @@ public class BtConnectionManager {
 
     private BluetoothAdapter btAdapter;
     private BluetoothSocket btSocket;
+    /** Set instead of {@link #btSocket} for a radio reached over BLE KISS (HRL Firmware UV-5R Mini). */
+    private HrlBleLink bleLink;
+    /** LE scan running alongside Classic discovery, for BLE KISS radios. */
+    private android.bluetooth.le.ScanCallback bleScanCallback;
     private InputStream inputStream;
     private OutputStream outputStream;
 
@@ -185,6 +190,7 @@ public class BtConnectionManager {
                 ? com.atakmap.android.maps.MapView.getMapView().getContext()
                 : context;
         this.context = atakContext;
+        HrlBleLink.init(atakContext);
         this.packetRouter = packetRouter;
         this.kissDecoder = new KissFrameDecoder();
         this.kissEncoder = new KissFrameEncoder();
@@ -452,6 +458,8 @@ public class BtConnectionManager {
         // Emit bonded and last-connected radios immediately (grey until live discovery).
         emitBondedRadioCandidates();
         emitRememberedRadioCandidate();
+
+        startBleKissScan();
 
         registerDiscoveryReceiverIfNeeded();
         boolean started = false;
@@ -744,6 +752,11 @@ public class BtConnectionManager {
             coexistence.onRadioConnectStartingWhileMeshUp();
         }
 
+        if (HrlBleLink.isBleKissDevice(device)) {
+            connectBondedDevice(device);   // BLE KISS: no pairing step
+            return;
+        }
+
         int bondState = BluetoothDevice.BOND_NONE;
         try {
             bondState = device.getBondState();
@@ -780,6 +793,15 @@ public class BtConnectionManager {
                 // Cancel discovery to speed up connection
                 if (btAdapter.isDiscovering()) {
                     btAdapter.cancelDiscovery();
+                }
+
+                if (HrlBleLink.isBleKissDevice(device)) {
+                    HrlBleLink link = HrlBleLink.open(context, device, 20000);
+                    bleLink = link;
+                    inputStream = link.getInputStream();
+                    outputStream = link.getOutputStream();
+                    finishConnected(device, devName + " (BLE KISS)");
+                    return;
                 }
 
                 // Strategy 0: Reuse probe socket if we have one already open from startScan()
@@ -830,20 +852,7 @@ public class BtConnectionManager {
                 btSocket = socket;
                 inputStream = btSocket.getInputStream();
                 outputStream = btSocket.getOutputStream();
-                connected.set(true);
-                connecting.set(false);
-                reconnectAttempts = 0;
-                markIoActivity();
-                cancelPendingAclConnect();
-
-                // Reset decoder state from any previous partial frames
-                kissDecoder.reset();
-
-                Log.i(TAG, "Connected to " + devName);
-                notifyConnected(device);
-
-                // Start reading KISS frames
-                startReadThread();
+                finishConnected(device, devName);
 
             } catch (Exception e) {
                 Log.e(TAG, "Connection failed: " + e.getMessage());
@@ -858,6 +867,29 @@ public class BtConnectionManager {
                 }
             }
         }, "BT-Connect").start();
+    }
+
+    /** Common to both link types once the streams are open. */
+    private void finishConnected(BluetoothDevice device, String devName) {
+        connected.set(true);
+        connecting.set(false);
+        reconnectAttempts = 0;
+        markIoActivity();
+        cancelPendingAclConnect();
+
+        // Reset decoder state from any previous partial frames
+        kissDecoder.reset();
+
+        Log.i(TAG, "Connected to " + devName);
+        notifyConnected(device);
+
+        // Start reading KISS frames
+        startReadThread();
+    }
+
+    /** True while the link is BLE KISS (an HRL Firmware radio) rather than Classic SPP. */
+    public boolean isBleKissLink() {
+        return bleLink != null;
     }
 
     /**
@@ -990,6 +1022,11 @@ public class BtConnectionManager {
     public boolean sendRawBytes(byte[] data) {
         if (!connected.get() || outputStream == null) {
             Log.w(TAG, "Cannot send raw bytes: not connected");
+            return false;
+        }
+        if (bleLink != null) {
+            // HT Commander / GAIA control is UV-PRO only; on a KISS-only radio its bytes could be taken as a frame.
+            Log.d(TAG, "Raw radio command skipped: BLE KISS radio has no HT Commander control");
             return false;
         }
         try {
@@ -1173,10 +1210,12 @@ public class BtConnectionManager {
         try {
             if (btSocket != null) btSocket.close();
         } catch (IOException ignored) {}
+        if (bleLink != null) bleLink.close();
 
         inputStream = null;
         outputStream = null;
         btSocket = null;
+        bleLink = null;
     }
 
     private String resolveName(BluetoothDevice device) {
@@ -1683,7 +1722,72 @@ public class BtConnectionManager {
         }
     }
 
+    /** BLE KISS radios (HRL Firmware) only advertise over LE, which Classic discovery never sees. */
+    @SuppressLint("MissingPermission")
+    private void startBleKissScan() {
+        stopBleKissScan();
+        android.bluetooth.le.BluetoothLeScanner scanner;
+        try {
+            scanner = btAdapter.getBluetoothLeScanner();
+        } catch (Exception e) {
+            return;
+        }
+        if (scanner == null) {
+            return;
+        }
+        android.bluetooth.le.ScanCallback cb = new android.bluetooth.le.ScanCallback() {
+            @Override
+            public void onScanResult(int callbackType, android.bluetooth.le.ScanResult result) {
+                BluetoothDevice device = result.getDevice();
+                if (device == null) {
+                    return;
+                }
+                String address = device.getAddress();
+                String advertName = result.getScanRecord() != null
+                        ? result.getScanRecord().getDeviceName() : null;
+                if (!HrlBleLink.isBleKissName(advertName) && !HrlBleLink.isBleKissDevice(device)) {
+                    return;
+                }
+                HrlBleLink.remember(address);
+                if (!isCredibleDiscoveryHit(address, (short) result.getRssi())) {
+                    return;
+                }
+                UvProBtDeviceMatcher.cachePickerModelLabel(address, advertName);
+                if (markSeenIfNew(address)) {
+                    mainHandler.post(() -> notifyDeviceFound(device));
+                }
+            }
+        };
+        try {
+            android.bluetooth.le.ScanFilter filter = new android.bluetooth.le.ScanFilter.Builder()
+                    .setServiceUuid(new android.os.ParcelUuid(HrlBleLink.KISS_SERVICE)).build();
+            android.bluetooth.le.ScanSettings settings = new android.bluetooth.le.ScanSettings.Builder()
+                    .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+            scanner.startScan(java.util.Collections.singletonList(filter), settings, cb);
+            bleScanCallback = cb;
+        } catch (Exception e) {
+            Log.w(TAG, "BLE KISS scan failed to start: " + e.getMessage());
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopBleKissScan() {
+        android.bluetooth.le.ScanCallback cb = bleScanCallback;
+        bleScanCallback = null;
+        if (cb == null || btAdapter == null) {
+            return;
+        }
+        try {
+            android.bluetooth.le.BluetoothLeScanner scanner = btAdapter.getBluetoothLeScanner();
+            if (scanner != null) {
+                scanner.stopScan(cb);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void stopDiscoveryIfRunning() {
+        stopBleKissScan();
         if (btAdapter == null) {
             return;
         }

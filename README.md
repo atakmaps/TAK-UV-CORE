@@ -12,6 +12,7 @@ One plugin, two radios: a BTECH UV-PRO and a MeshCore companion. Developers and 
 
 | Feature | Status | Description |
 |---------|--------|-------------|
+| **HRL UV-5R Mini (BLE KISS)** | 🧪 Testing | A Baofeng UV-5R Mini running [HRL Firmware](https://bubsgarage.github.io/hrl-firmware/) works as a UV-PRO-path radio over **Bluetooth LE** instead of Classic SPP. Open **PACKET** on the radio; it advertises as `HRL-TNC` and shows up in the radio picker as **HRL UV-5R Mini** (no pairing). Same KISS/AX.25/UV-PRO packets, so Minis and UV-PROs on one frequency share positions and chat. HT Commander controls (battery, channel programming, frequency lock) are UV-PRO only and are skipped on the Mini. |
 | **Position Sharing (PLI)** | ✅ Working | Your ATAK position is beaconed over radio at a configurable interval. Incoming positions appear as contacts on the map. |
 | **Smart Beaconing (APRS-style)** | ✅ Working | APRS-standard SmartBeaconing + corner pegging using live GPS Doppler speed (not position delta). Speed-proportional rate between low/high thresholds, turn detection at any speed > 0, and fixed-interval safety floor. Seven parameters in Settings → Manage Smart Beacon Settings. |
 | **Dynamic CoT Stale Window** | ✅ Working | Contact `stale` timestamp now tracks current beacon policy (fixed interval or Smart Beacon profile) so receivers do not grey contacts prematurely. |
