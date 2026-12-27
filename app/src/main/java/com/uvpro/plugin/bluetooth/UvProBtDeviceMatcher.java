@@ -79,7 +79,8 @@ public final class UvProBtDeviceMatcher {
             return false;
         }
         String name = firstNonEmpty(advertName, safeDeviceName(device));
-        if (isSupportedRadioModel(name) || matchesName(name)) {
+        if (isSupportedRadioModel(name) || matchesName(name) || HrlBleLink.isBleKissName(name)
+                || HrlBleLink.isBleKissDevice(device)) {
             return true;
         }
         try {
@@ -131,6 +132,9 @@ public final class UvProBtDeviceMatcher {
     private static String resolveModelLabelFromName(@Nullable String name) {
         if (name != null) {
             String upper = name.toUpperCase(Locale.US);
+            if (HrlBleLink.isBleKissName(name)) {
+                return "HRL UV-5R Mini";
+            }
             if (upper.contains("VR-N76") || upper.contains("VRN76") || upper.startsWith("VR-N")) {
                 return "VR-N76";
             }

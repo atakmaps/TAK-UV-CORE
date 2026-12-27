@@ -15,6 +15,7 @@ UV-CORE is an ATAK plugin (`com.uvpro.plugin`, shown in ATAK as UV-CORE) loaded 
 | Path | Hardware | Android link | Code |
 |---|---|---|---|
 | UV-PRO | BTECH UV-PRO (and the same KISS/AX.25 family the plugin already speaks) | Bluetooth Classic SPP | `BtConnectionManager` |
+| UV-PRO path, BLE | Baofeng UV-5R Mini on HRL Firmware (`HRL-TNC`) | GATT, APRS.fi BLE KISS service `00000001-ba2a-46c9-ae49-01b0961f68bb` | `BtConnectionManager` via `HrlBleLink` |
 | MeshCore | MeshCore BLE companion | GATT Nordic UART | `MeshBtConnectionManager` |
 | Wi‑Fi / TAK | ATAK's own network | not a Bluetooth socket | SA relay and uplink in `CotBridge` / `ChatBridge` |
 
